@@ -1,7 +1,7 @@
 // 插一支香的連線中心：只轉送「名字、人物樣式、插了哪支香」，不存檔、沒有對話功能
 // 另外放「噴蚊子」的總分排行榜（/rank）：只存暱稱和總分，每支手機一筆
 const ORIGINS = ["https://yinyiya.github.io"];
-const PER_ROOM = 7, MAX_ALL = 350, BURN_MS = 180000, STALE_MS = 100000, RANK_MAX = 100, RANK_SHOW = 20;
+const PER_ROOM = 7, MAX_ALL = 350, BURN_MS = 180000, STALE_MS = 100000, RANK_MAX = 1000, RANK_SHOW = 100;
 const BAD = /幹你|幹妳|幹您|操你|操妳|肏|[雞機][巴掰]|靠[北杯]|他媽|你媽的|去死|白痴|白癡|智障|王八|婊|妓女|屌|陰莖|陰道|做愛|強姦|fuck|shit|bitch|nazi/i;
 
 export function cleanName(s) {

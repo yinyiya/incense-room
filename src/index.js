@@ -1,5 +1,6 @@
 // 插一支香的連線中心：只轉送「名字、人物樣式、插了哪支香」，不存檔、沒有對話功能
 // 另外放「噴蚊子」的總分排行榜（/rank）：只存暱稱和總分，每支手機一筆
+// 還有門市商品查詢的瀏覽統計：/visit 記一次（同一支手機一天只算一次）（只存手機自己產生的亂數，不存 IP、不存個資），/stats 給後台看（要通關密碼 ADMIN_CODE）
 const ORIGINS = ["https://yinyiya.github.io"];
 const PER_ROOM = 7, MAX_ALL = 350, BURN_MS = 180000, STALE_MS = 100000, RANK_MAX = 1000, RANK_SHOW = 100;
 const BAD = /幹你|幹妳|幹您|操你|操妳|肏|[雞機][巴掰]|靠[北杯]|他媽|你媽的|去死|白痴|白癡|智障|王八|婊|妓女|屌|陰莖|陰道|做愛|強姦|fuck|shit|bitch|nazi/i;
@@ -19,10 +20,30 @@ async function rank(req, env) {
   return new Response(r.body, { status: r.status, headers: { ...h, "Content-Type": "application/json; charset=utf-8" } });
 }
 
+// 瀏覽統計：/visit 只收來自商品頁的 POST；/stats 要帶通關密碼（Cloudflare 的 Secret：ADMIN_CODE）
+async function stats(req, env, path) {
+  const o = req.headers.get("Origin"), h = { "Access-Control-Allow-Origin": ORIGINS.includes(o) ? o : ORIGINS[0], "Access-Control-Allow-Methods": "GET, POST", "Access-Control-Allow-Headers": "content-type, x-access-code", "Cache-Control": "no-store", "Vary": "Origin" };
+  if (req.method === "OPTIONS") return new Response(null, { headers: h });
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...h, "Content-Type": "application/json; charset=utf-8" } });
+  if (path === "/visit") {
+    if (req.method !== "POST" || !ORIGINS.includes(o)) return json({}, 403);
+  } else {
+    if (req.method !== "GET") return json({}, 405);
+    if (!env.ADMIN_CODE) return json({ error: "還沒設定通關密碼" }, 503);
+    const a = new TextEncoder().encode(req.headers.get("x-access-code") || ""), b = new TextEncoder().encode(env.ADMIN_CODE);
+    let diff = a.length ^ b.length; for (let i = 0; i < b.length; i++) diff |= (a[i] ?? 0) ^ b[i];
+    if (diff) { await new Promise(r => setTimeout(r, 800)); return json({ error: "通關密碼錯誤" }, 401); }
+  }
+  const r = await env.ROOM.get(env.ROOM.idFromName("stats"), { locationHint: "apac" }).fetch(new Request("https://stats" + path, { method: req.method, body: req.method === "POST" ? (await req.text()).slice(0, 500) : null }));
+  return new Response(r.body, { status: r.status, headers: { ...h, "Content-Type": "application/json; charset=utf-8" } });
+}
+const twDay = (t = Date.now()) => new Date(t + 8 * 3600000).toISOString().slice(0, 10);   // 台灣日期 YYYY-MM-DD
+
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
     if (path === "/rank") return rank(req, env);
+    if (path === "/visit" || path === "/stats") return stats(req, env, path);
     if (path !== "/room") return new Response("ok");
     if (req.headers.get("Upgrade") !== "websocket") return new Response("websocket only", { status: 426 });
     if (!ORIGINS.includes(req.headers.get("Origin"))) return new Response("forbidden", { status: 403 });
@@ -36,7 +57,10 @@ export class Room {
     if (typeof WebSocketRequestResponsePair !== "undefined") ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));   // 報平安不用叫醒程式
   }
   async fetch(req) {
-    if (new URL(req.url).pathname === "/rank") return this.rank(req);
+    const p = new URL(req.url).pathname;
+    if (p === "/rank") return this.rank(req);
+    if (p === "/visit") return this.visit(req);
+    if (p === "/stats") return this.stats();
     if (this.ctx.getWebSockets().length >= MAX_ALL) return new Response("full", { status: 503 });
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
@@ -57,6 +81,32 @@ export class Room {
     }
     const i = me ? top.findIndex(e => e.id === me) : -1;
     return Response.json({ top: top.slice(0, RANK_SHOW).map(({ name, total }) => ({ name, total })), rank: i + 1, mine: i >= 0 ? top[i].total : 0 });
+  }
+  // 瀏覽統計（存在 stats 這一間）：同一支手機一天只算一次。d:日期＝{uv 當天人數, qr 其中掃碼進來}；s:日期:id＝今天算過；m:月份＝{uv 這個月不重複人數}；t:月份:id＝這個月算過
+  async visit(req) {
+    let m; try { m = await req.json(); } catch { return new Response("{}", { status: 400 }); }
+    const id = typeof m?.id === "string" && /^[a-z0-9]{8,16}$/.test(m.id) ? m.id : "";
+    if (!id) return new Response("{}", { status: 400 });
+    const S = this.ctx.storage, day = twDay(), mon = day.slice(0, 7);
+    if ((await S.get("today")) !== day) { await this.sweep("s:", "s:" + day); await this.sweep("t:", "t:" + mon); await S.put("today", day); }
+    const sk = `s:${day}:${id}`;
+    if (await S.get(sk)) return Response.json({ ok: true });   /* 今天算過了，隔天才會再算 */
+    const d = (await S.get("d:" + day)) || { uv: 0, qr: 0 };
+    d.uv++; if (m.qr === true) d.qr++;
+    const w = { ["d:" + day]: d, [sk]: 1 };
+    const tk = `t:${mon}:${id}`;
+    if (!(await S.get(tk))) { const mm = (await S.get("m:" + mon)) || { uv: 0 }; mm.uv++; w["m:" + mon] = mm; w[tk] = 1; }
+    await S.put(w);
+    return Response.json({ ok: true });
+  }
+  async sweep(prefix, before) {   /* 清掉昨天以前的「今天看過」和上個月以前的「這個月看過」，只留總數 */
+    for (;;) { const k = [...(await this.ctx.storage.list({ prefix, end: before, limit: 128 })).keys()]; if (!k.length) return; await this.ctx.storage.delete(k); }
+  }
+  async stats() {
+    const S = this.ctx.storage, days = [...(await S.list({ prefix: "d:" })).entries()].map(([k, v]) => ({ day: k.slice(2), ...v }));
+    const um = await S.list({ prefix: "m:" }), months = {};
+    for (const d of days) { const k = d.day.slice(0, 7); months[k] ??= { month: k, sum: 0, uv: (um.get("m:" + k) || {}).uv || 0, qr: 0, days: 0 }; months[k].sum += d.uv; months[k].qr += d.qr; months[k].days++; }
+    return Response.json({ today: twDay(), days, months: Object.values(months) });
   }
   // 目前在場的人；資料掛在各自的連線上，程式休眠後醒來也還在
   all(except) {

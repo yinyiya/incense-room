@@ -69,6 +69,7 @@ export class Room {
   // 噴蚊子排行榜：id 是手機自己產生的亂數，不會傳出去；同一支手機只留最高總分
   async rank(req) {
     let top = (await this.ctx.storage.get("mosq")) || [], me = "";
+    if (!(await this.ctx.storage.get("purge1"))) { top = top.filter(e => e.name !== "原木香ㄚㄚ"); await this.ctx.storage.put({ mosq: top, purge1: 1 }); }   // 2026-12-21 店家要求刪掉「原木香ㄚㄚ」這筆，只做一次
     if (req.method === "POST") {
       let m; try { m = await req.json(); } catch { return new Response("{}", { status: 400 }); }
       const id = typeof m?.id === "string" && /^[a-z0-9]{8,16}$/.test(m.id) ? m.id : "";

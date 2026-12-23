@@ -83,18 +83,24 @@ export class Room {
     const i = me ? top.findIndex(e => e.id === me) : -1;
     return Response.json({ top: top.slice(0, RANK_SHOW).map(({ name, total }) => ({ name, total })), rank: i + 1, mine: i >= 0 ? top[i].total : 0 });
   }
-  // 瀏覽統計（存在 stats 這一間）：同一支手機一天只算一次。d:日期＝{uv 當天人數, qr 其中掃碼進來}；s:日期:id＝今天算過；m:月份＝{uv 這個月不重複人數}；t:月份:id＝這個月算過
+  // 瀏覽統計（存在 stats 這一間）：同一支手機一天只算一次。d:日期＝{uv 當天人數, qr 其中掃碼進來}；s:日期:id＝今天算過；m:月份＝{uv 這個月不重複人數}；t:月份:id＝這個月算過；k:id＝以前來過（用來分「第一次來 nw」和「之前來過 old」）
   async visit(req) {
     let m; try { m = await req.json(); } catch { return new Response("{}", { status: 400 }); }
     const id = typeof m?.id === "string" && /^[a-z0-9]{8,16}$/.test(m.id) ? m.id : "";
     if (!id) return new Response("{}", { status: 400 });
     const S = this.ctx.storage, day = twDay(), mon = day.slice(0, 7);
+    if (!(await S.get("kinit"))) {   /* 只做一次：把這個月已經來過的手機記成「來過」 */
+      const ks = [...(await S.list({ prefix: "t:" })).keys()].map(k => "k:" + k.slice(10));
+      for (let i = 0; i < ks.length; i += 100) await S.put(Object.fromEntries(ks.slice(i, i + 100).map(k => [k, 1])));
+      await S.put("kinit", 1);
+    }
     if ((await S.get("today")) !== day) { await this.sweep("s:", "s:" + day); await this.sweep("t:", "t:" + mon); await S.put("today", day); }
     const sk = `s:${day}:${id}`;
     if (await S.get(sk)) return Response.json({ ok: true });   /* 今天算過了，隔天才會再算 */
     const d = (await S.get("d:" + day)) || { uv: 0, qr: 0 };
     d.uv++; if (m.qr === true) d.qr++;
-    const w = { ["d:" + day]: d, [sk]: 1 };
+    if (await S.get("k:" + id)) d.old = (d.old || 0) + 1; else d.nw = (d.nw || 0) + 1;
+    const w = { ["d:" + day]: d, [sk]: 1, ["k:" + id]: 1 };
     const tk = `t:${mon}:${id}`;
     if (!(await S.get(tk))) { const mm = (await S.get("m:" + mon)) || { uv: 0 }; mm.uv++; w["m:" + mon] = mm; w[tk] = 1; }
     await S.put(w);
